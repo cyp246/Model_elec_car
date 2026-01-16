@@ -1,0 +1,269 @@
+---
+title: "elec_car_model"
+author: "Mathis Mallet"
+date: "2026-01-08"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(dplyr)
+library(readxl)
+library(data.table)
+library(tidyr)
+```
+
+
+## Data treatment
+
+### Import
+```{r}
+car_des_df_path = "Data/nombre-de-voitures-particulieres-immatricules-par-type-de-carburant-region.csv"
+car_des_df_raw <- read.csv(car_des_df_path)
+
+wealth_des_df_path = "Data/RPM2021-F18.xlsx"
+wealth_des_df_raw <- read_excel(wealth_des_df_path, sheet="figure 1", range = "A5:G23",col_names = c("region", "D1", "median", "D9", "D9onD1", "PAUVtx", "PAUVintens") )
+
+
+
+car_df_path = "Data/parc_vp_france_2024.xlsx"
+car_df_raw <- read_excel(car_df_path, sheet="Crit'Air", col_names = FALSE)
+
+fuel_df_path = "Data/export-fuel-data-result-all.xlsx"
+fuel_df_raw <- read_excel(fuel_df_path, sheet="Carburants - annuel TTC")
+
+elec_df_path = "Data/statistiques_sdes_prix_electricite_france_ue_2024_donnees.xlsx"
+elec_df_raw <- read_excel(elec_df_path, sheet="Graphique_1", range = "A2:S5")
+
+dem_df_path = "Data/20_DEM-21_POP-21B_Figure2.xlsx"
+dem_df_raw <- read_excel(dem_df_path, range = "A7:D19", col_names = FALSE)
+
+wealth_df_path = "Data/T_7401.xlsx"
+wealth_df_raw <- read_excel(wealth_df_path, sheet="T_7401", range = "BM134:BZ134",col_names = c("2011", 2012:2024))
+# wealth_df_path = "Data/RPM2024-F6.xlsx"
+# wealth_df_raw <- read_excel(wealth_df_path, sheet="Figure 1", range="A8:F33", col_names = c("year", "2", "3", "4", "5", "revenu"))
+
+chargebf_df_path = "Data/charge_before19.csv"
+chargebf_df_raw = read.csv(chargebf_df_path)
+
+chargeaft_df_path = "Data/charge_after20.csv"
+chargeaft_df_raw = read.csv(chargeaft_df_path)
+```
+
+### Transforms
+#### car_df and ev_df
+```{r}
+unique(car_des_df_raw$carburant)
+```
+
+```{r}
+car_des_df <- car_des_df_raw %>%
+  mutate(date_mesure = as.integer(format(as.POSIXct(date_mesure), "%Y"))) %>%
+  rename_at("date_mesure", ~"year") %>%
+  filter(carburant == "Electrique et hydrogène")
+```
+
+```{r}
+car_df <- data.frame(
+  year = as.numeric(car_df_raw[5, ]),
+  total_car = as.numeric(car_df_raw[24, ])
+)
+
+car_df <- car_df[!is.na(car_df$year), ]
+
+car_df <- car_df %>%
+  filter(year >= 2012)
+  
+ev_df <- data.frame(
+  year = as.numeric(car_df_raw[5, ]),
+  ev = as.numeric(car_df_raw[25, ])
+)
+
+ev_df <- ev_df[!is.na(ev_df$year), ]
+
+ev_df <- ev_df %>%
+  filter(year >= 2012)
+```
+
+
+#### fuel_df
+
+```{r}
+summary(fuel_df_raw)
+```
+
+
+```{r}
+fuel_df <- fuel_df_raw %>%
+  rowwise() %>%
+  mutate(fuel_price = 
+           mean(c_across(c(
+             'Gazole €/l ttc', 
+             'Super sans plomb 95 €/l ttc', 
+             "Super sans plomb 98 €/l ttc")))) %>%
+  rename_at("Date", ~"year") %>%
+  filter(year >= 2012) %>%
+  add_row(year =2024, fuel_price = 1.803652)
+  
+```
+
+#### elec_df
+
+```{r}
+summary(elec_df_raw)
+```
+
+
+```{r}
+elec_df <- elec_df_raw %>%
+      filter(!row_number() %in% c(1, 2)) %>%
+      rename_at("Euros/MWh", ~"type") %>%
+      pivot_longer(
+        cols = -type,
+        names_to = "year",
+        values_to = "elec_price"
+  ) %>%
+  select(-type) %>%
+  mutate(year = as.numeric(year)) %>%
+  filter(year >= 2012)
+```
+
+#### wealth
+
+```{r}
+wealth_des_df <- wealth_des_df_raw %>%
+  rename_at("region", ~"libelle_region") %>%
+  mutate(libelle_region = replace(libelle_region, libelle_region == "Provence-Alpes-Côte d’Azur", "Provence-Alpes-Côte d'Azur")) %>%
+  mutate(D9onD1 = as.numeric(D9onD1))
+```
+
+```{r}
+# wealth_df <- wealth_df_raw %>%
+#   mutate(year= as.numeric(substr(year, 1, 4))) %>%
+#  select(-2, -3, -4, -5) %>%
+#  filter(year >= 2012)
+
+dem_df <- dem_df_raw %>%
+  rename(
+    year = 1,
+    pop = 4
+  ) %>%
+  select(year, pop) 
+  
+
+wealth_df <- wealth_df_raw %>%
+    pivot_longer(
+        cols = everything(),
+        names_to = "year",
+        values_to = "wealth"
+  ) %>%
+  mutate(year = as.numeric(year)) %>%
+  left_join(dem_df %>% select(year, pop), by = "year") %>%
+  mutate(wealth = wealth / pop) %>%
+  filter(year >= 2012)
+```
+
+#### charge_df
+
+```{r}
+charge_df <- chargeaft_df_raw%>%
+  filter(grepl("Q4$", Category)) %>%
+  mutate(year= as.numeric(substr(Category, 1, 4))) %>%
+  group_by(year) %>%
+  summarise(charger = sum(AC + DC, na.rm = TRUE))
+
+names(chargebf_df_raw) <- c("year", "charger")
+
+charge_df <- bind_rows(chargebf_df_raw, charge_df) %>% arrange(year)
+
+charge_df <- charge_df %>%
+  filter(year >= 2012)
+
+charge_df[9, "charger"] <- 35000
+  
+```
+
+#### combine
+
+```{r}
+df <- car_df %>% 
+  left_join(ev_df, by = "year") %>%
+  left_join(elec_df, by = "year") %>%
+  left_join(fuel_df, by = "year") %>%
+  left_join(wealth_df, by = "year") %>%
+  left_join(charge_df, by = "year")
+
+df <- df %>%
+  mutate(ln_car_elec = log(ev)) %>%
+  mutate(ln_wealth = log(1000*wealth)) %>%
+  mutate(ln_price_ratio = log(elec_price/fuel_price)) %>%
+  mutate(elec_share = ev/total_car) %>%
+  mutate(ln_charger = log(charger))
+
+
+  
+
+lm_model <- lm(log(df$elec_share/(1-df$elec_share)) ~ ln_price_ratio + ln_wealth, data = df)
+
+summary(lm_model)
+```
+
+# Bootstrap
+
+```{r}
+years_future <- 2025:2040
+
+price_ratio_2024 <- tail(df$price_ratio,1)
+wealth_2024 <- tail(df$wealth,1)
+
+price_ratio_future <- price_ratio_2024 * (1 - 0.02)^(years_future-2024)
+wealth_future <- wealth_2024 * (1 + 0.015)^(years_future-2024)
+
+future_df <- data.frame(
+  year = years_future,
+  price_ratio = price_ratio_future,
+  wealth = wealth_future
+)
+
+ln_price_f  <- future_df$ln_price_ratio
+ln_wealth_f <- future_df$ln_wealth
+
+df$logit_share <- log(df$elec_share/(1-df$elec_share))
+
+library(boot)
+
+boot_fun <- function(data, indices){
+  d <- data[indices, ]   # échantillon bootstrap
+  
+  mod <- lm(logit_share ~ ln_price_ratio + ln_wealth, data = d)
+  
+  return(coef(mod))
+}
+
+set.seed(123)
+
+boot_res <- boot(
+  data = df,
+  statistic = boot_fun,
+  R = 1000
+)
+
+apply(boot_res$t, 2, quantile, probs = c(0.05, 0.5, 0.95))
+
+V_future <- boot_res$t[,1] +
+            boot_res$t[,2]*ln_price_f +
+            boot_res$t[,3]*ln_wealth_f
+
+P_future <- exp(V_future)/(1+exp(V_future))
+
+quantile(P_future, c(0.05,0.5,0.95))
+
+hist(boot_res$t[,2], main="Bootstrap ln_price_ratio")
+hist(boot_res$t[,3], main="Bootstrap ln_wealth")
+
+
+```
+
